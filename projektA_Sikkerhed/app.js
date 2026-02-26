@@ -1,58 +1,112 @@
 import express from "express";
-import session from "express-session";
+import path from "path";
+import { fileURLToPath } from "url";
 
 const app = express();
 app.use(express.json());
 
-app.use(
-  session({
-    secret: "dev-secret",
-    resave: false,
-    saveUninitialized: false,
-  })
-);
+// Brug index.html fra public-mappen (index.html er default, så manuel routing er ikke nødvendig)
+const fileName = fileURLToPath(import.meta.url);
+const dirName = path.dirname(fileName);
+app.use(express.static(path.join(dirName, "public")));
 
-// Lavet så jeg kan simulere forskellige IP-adresser i test -> "x-test-i: x.x.x.x"
+// Simuler IP med header i test, ellers brug req.ip
 function getClientIp(req) {
   const testIp = req.headers["x-test-ip"];
-  if (typeof testIp === "string" && testIp.trim()) return testIp.trim();
+  // Trim bruges som ekstra sikkerhed, så at IP'er med mellemrum ikke bliver brugt (eksempelvis "1.1.1.1 " og "1.1.1.1")
+  if (typeof testIp === "string" && testIp.trim()) {
+    return testIp.trim();
+  }
+  // req.ip er en express funktion som finder IP-adressen fra brugeren
   return req.ip;
 }
 
-const USER = { id: "u1", email: "test@test.dk", password: "1234" };
+// Rate limit state pr. IP
+const attemptsByIp = new Map();
 
-app.post("/login", (req, res) => {
-  const { email, password } = req.body ?? {};
-  const ip = getClientIp(req);
-
-  const ok = email === USER.email && password === USER.password;
-  if (!ok) {
-    return res.status(401).json({ error: "Invalid credentials", ip });
+function getState(ip) {
+  if (!attemptsByIp.has(ip)) {
+    attemptsByIp.set(ip, {
+      fails: 0,
+      blockedUntil: 0
+    });
   }
 
-  req.session.userId = USER.id;
-  res.json({ success: true, userId: USER.id, ip });
+  return attemptsByIp.get(ip);
+}
+
+const maxFails = 3;
+// 5 minutter
+const blockMs = 5 * 60 * 1000; 
+
+function loginRateLimit(req, res, next) {
+  const ip = getClientIp(req);
+  const state = getState(ip);
+  const now = Date.now();
+
+  if (state.blockedUntil > now) {
+    const retryAfterSec = Math.ceil(
+      (state.blockedUntil - now) / 1000
+    );
+
+    res.set("Retry-After", String(retryAfterSec));
+
+    return res.status(429).json({
+      error: "Du har brugt 3 forsøg på at logge ind.",
+      "Prøv igen om": retryAfterSec + " sekunder",
+      ip
+    });
+  }
+  next();
+}
+
+const user = {
+  email: "test@test.dk",
+  password: "1234"
+};
+
+app.post("/login", loginRateLimit, (req, res) => {
+  const { email, password } = req.body ?? {};
+  const ip = getClientIp(req);
+  const state = getState(ip);
+
+  const isValid =
+    email === user.email &&
+    password === user.password;
+
+  if (!isValid) {
+    state.fails += 1;
+
+    if (state.fails >= maxFails) {
+      state.blockedUntil = Date.now() + blockMs;
+
+      return res.status(429).json({
+        error: "Du har brugt 3 forsøg på at logge ind.",
+        blokeretISekunder:
+          Math.ceil(blockMs / 1000),
+        ip
+      });
+    }
+
+    return res.status(401).json({
+      error: "Password eller email er forkert",
+      "Forsøg tilbage": maxFails - state.fails,
+      ip
+    });
+  }
+
+  // Success => reset
+  state.fails = 0;
+  state.blockedUntil = 0;
+
+  res.json({
+    success: true,
+    ip
+  });
 });
 
-app.post("/logout", (req, res) => {
-  req.session.destroy(() => res.json({ success: true }));
-});
-
-app.get("/protected", (req, res) => {
-  if (!req.session.userId) return res.status(401).send("Not logged in");
-  res.send("Protected content ✅");
-});
-
-app.get("/", (req, res) => {
-  res.send(`
-    <h1>Server kører</h1>
-    <p>Prøv:</p>
-    <ul>
-      <li>POST /login</li>
-      <li>GET /protected</li>
-      <li>POST /logout</li>
-    </ul>
-  `);
-});
-
-app.listen(3000, () => console.log("Server running on http://localhost:3000"));
+app.listen(3000, () =>
+  console.log(
+    "Server kører på http://localhost:3000"
+  )
+);

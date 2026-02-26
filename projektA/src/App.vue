@@ -15,10 +15,6 @@
           <td>{{ wordCount }}</td>
         </tr>
         <tr>
-          <td>Antal sætninger</td>
-          <td>{{ sentenceCount }}</td>
-        </tr>
-        <tr>
           <td>Gennemsnitlig ordlængde</td>
           <td>{{ averageWordLength }}</td>
         </tr>
@@ -59,11 +55,8 @@ const words = computed(() => {
 
 const wordCount = computed(() => words.value.length)
 
-const sentenceCount = computed(() => {
-  return (text.value.match(/[.!?]+/g) || []).length
-})
-
 const averageWordLength = computed(() => {
+  // Hvis ikke jeg har en if her, så starter den med at være NaN. Fungerer også uden.
   if (words.value.length === 0) return 0
 
   const totalCharacters = words.value.reduce((sum, word) => {
